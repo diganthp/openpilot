@@ -173,6 +173,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.output_should_stop = True
     output_a_target = self.stop_hold.finish_stop(output_a_target)
 
+    output_a_target, wait_at_stop_sign = self.stop_sign.update(sm, self.is_e2e(sm), not reset_state, output_a_target, self.events_sp)
+    if wait_at_stop_sign:
+      self.output_should_stop = True
+
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
