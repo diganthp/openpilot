@@ -3,23 +3,29 @@ import os
 import hashlib
 
 from openpilot.common.basedir import BASEDIR
-from openpilot.sunnypilot import get_file_hash
-from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL
+from openpilot.common.file_chunker import read_file_chunked
+from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL, FALLBACK_MODEL
 
 DEFAULT_MODEL_NAME_PATH = os.path.join(BASEDIR, "sunnypilot", "models", "model_name.py")
 MODEL_HASH_PATH = os.path.join(BASEDIR, "sunnypilot", "models", "tests", "model_hash")
 VISION_ONNX_PATH = os.path.join(BASEDIR, "selfdrive", "modeld", "models", "driving_vision.onnx")
 POLICY_ONNX_PATH = os.path.join(BASEDIR, "selfdrive", "modeld", "models", "driving_on_policy.onnx")
+BUILT_MODEL_PATH = os.path.join(BASEDIR, "selfdrive", "modeld", "models", "driving_tinygrad.pkl.name")
+
+# show the model that was really built on this device
+if os.path.isfile(BUILT_MODEL_PATH):
+  with open(BUILT_MODEL_PATH) as built_model:
+    DEFAULT_MODEL = built_model.read().strip()
+
+
+def get_model_hash() -> str:
+  hashes = [hashlib.sha256(read_file_chunked(path)).hexdigest() for path in (VISION_ONNX_PATH, POLICY_ONNX_PATH)]
+  return hashlib.sha256("".join(hashes).encode()).hexdigest()
 
 
 def update_model_hash():
-  vision_hash = get_file_hash(VISION_ONNX_PATH)
-  policy_hash = get_file_hash(POLICY_ONNX_PATH)
-
-  combined_hash = hashlib.sha256((vision_hash + policy_hash).encode()).hexdigest()
-
   with open(MODEL_HASH_PATH, "w") as f:
-    f.write(combined_hash)
+    f.write(get_model_hash())
 
   print(f"Generated and updated new combined model hash to {MODEL_HASH_PATH}")
 
@@ -35,7 +41,7 @@ def get_current_default_model_name():
 def update_default_model_name(name: str):
   print("[CHANGE DEFAULT MODEL NAME]")
   with open(DEFAULT_MODEL_NAME_PATH, "w") as f:
-    f.write(f'DEFAULT_MODEL = "{name}"\n')
+    f.write(f'DEFAULT_MODEL = "{name}"\nFALLBACK_MODEL = "{FALLBACK_MODEL}"  # built instead if the default model fails its check on the device\n')
   print(f'New default model name: "{name}"')
   print("[DONE]")
 

@@ -245,6 +245,29 @@ def compile_jit(jit, make_random_inputs, input_keys, frame_skip, vision_metadata
   return jit
 
 
+def check_answers(run_policy, reference_path, frame_skip, vision_metadata, policy_metadata):
+  """
+  Does the compiled model give the right answers on this device? The reference has a drawn road picture and what the
+  original model makes of it. Differences from rounding are fine, a miscompiled model is far off.
+  """
+  reference = np.load(reference_path)
+  input_queues, npy = make_input_queues(vision_metadata['input_shapes'], policy_metadata['input_shapes'], frame_skip, Device.DEFAULT)
+  npy['traffic_convention'][:] = reference['traffic_convention']
+  npy['action_t'][:] = reference['action_t']
+  images = {k: Tensor(reference[k], device=Device.DEFAULT).realize() for k in ('img', 'big_img')}
+  for _ in range(int(reference['runs'])):
+    outs = run_policy(**{k: input_queues[k] for k in POLICY_INPUTS}, **images)
+
+  for out, metadata in zip(outs, (vision_metadata, policy_metadata), strict=True):
+    out = out.numpy().flatten()
+    for name, output_slice in metadata['output_slices'].items():
+      if name in reference:
+        expected = reference[name]
+        error, allowed = np.abs(out[output_slice] - expected).max(), 0.15 + 0.03 * np.abs(expected).max()
+        print(f"  {name}: off by {error:.3f}, allowed {allowed:.3f}")
+        assert error < allowed, f"wrong answers from the compiled model: {name} is off by {error}"  # also catches NaN
+
+
 def _parse_size(s):
   w, h = s.lower().split('x')
   return int(w), int(h)
@@ -272,6 +295,8 @@ if __name__ == "__main__":
   p.add_argument('--on-policy-onnx', required=True)
   p.add_argument('--output', required=True)
   p.add_argument('--frame-skip', type=int, required=True)
+  p.add_argument('--name', help='shown as the default model')
+  p.add_argument('--check', help='known answers the compiled model has to give')
   args = p.parse_args()
 
   out = defaultdict(dict)
@@ -288,6 +313,10 @@ if __name__ == "__main__":
   make_random_model_inputs = partial(make_random_images, keys=['img', 'big_img'], shape=vision_metadata['input_shapes']['img'])
   out['run_policy'] = compile_jit(run_policy_jit, make_random_model_inputs, POLICY_INPUTS, args.frame_skip, vision_metadata, on_policy_metadata)
 
+  if args.check:
+    print('check answers')
+    check_answers(out['run_policy'], args.check, args.frame_skip, vision_metadata, on_policy_metadata)
+
   for cam_w, cam_h in args.camera_resolutions:
     nv12 = NV12Frame(cam_w, cam_h, *get_nv12_info(cam_w, cam_h))
     make_random_warp_inputs = partial(make_random_images, keys=['frame', 'big_frame'], shape=nv12.size, device=WARP_DEV)
@@ -296,4 +325,7 @@ if __name__ == "__main__":
 
   with open(args.output, "wb") as f:
     pickle.dump(out, f)
+  if args.name:
+    with open(f"{args.output}.name", "w") as f:
+      f.write(args.name)
   print(f"Saved JITs to {args.output} ({os.path.getsize(args.output) / 1e6:.2f} MB)")

@@ -8,6 +8,7 @@ from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
 from openpilot.common.transformations.model import MEDMODEL_INPUT_SIZE, DM_INPUT_SIZE
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.modeld.helpers import TG_INPUT_DEVICES_PATH, usbgpu_present, modeld_pkl_path
+from openpilot.sunnypilot.models.model_name import DEFAULT_MODEL, FALLBACK_MODEL
 
 
 CAMERA_CONFIGS = [
@@ -89,20 +90,29 @@ for usbgpu in [False, True] if USBGPU else [False]:
   file_prefix, cmd_flags = ('big_', usbgpu_tg_flags) if usbgpu else ('', tg_flags)
   driving_onnx_deps = [p for m in [f'{file_prefix}driving_vision', f'{file_prefix}driving_on_policy']
                        for p in get_existing_chunks(File(f"models/{m}.onnx").abspath)]
+  fallback_deps, name_target = [], []
   camera_res_args = ' '.join(f'{cw}x{ch}' for cw, ch in CAMERA_CONFIGS)
-  cmd = (f'{cmd_flags} {mac_brew_string} python3 {modeld_dir}/compile_modeld.py '
-        f'--model-size {model_w}x{model_h} '
-        f'--camera-resolutions {camera_res_args} '
-        f'--vision-onnx {File(f"models/{file_prefix}driving_vision.onnx").abspath} '
-        f'--on-policy-onnx {File(f"models/{file_prefix}driving_on_policy.onnx").abspath} '
-        f'--output {target_pkl_path} --frame-skip {frame_skip}')
+  def compile_cmd(prefix, extra=''):
+    return (f'{cmd_flags} {mac_brew_string} python3 {modeld_dir}/compile_modeld.py '
+            f'--model-size {model_w}x{model_h} '
+            f'--camera-resolutions {camera_res_args} '
+            f'--vision-onnx {File(f"models/{prefix}driving_vision.onnx").abspath} '
+            f'--on-policy-onnx {File(f"models/{prefix}driving_on_policy.onnx").abspath} '
+            f'--output {target_pkl_path} --frame-skip {frame_skip} {extra}')
+  cmd = compile_cmd(file_prefix)
+  if not usbgpu:
+    name_target = [f'{target_pkl_path}.name']  # which of the two was built
+    # use the previous model if the new one doesn't build or gives wrong answers on this device, instead of failing the whole build
+    reference = File("models/driving_model_check.npz").abspath
+    fallback_deps = [reference, *(File(f"models/fallback_{m}.onnx").abspath for m in ('driving_vision', 'driving_on_policy'))]
+    cmd = f"{compile_cmd('', f'--name {DEFAULT_MODEL} --check {reference}')} || {compile_cmd('fallback_', f'--name {FALLBACK_MODEL}')}"
   onnx_sizes_sum = sum(os.path.getsize(f) for f in driving_onnx_deps)
   chunk_targets = get_chunk_targets(target_pkl_path, estimate_pickle_max_size(onnx_sizes_sum))
   def do_chunk(target, source, env, pkl=target_pkl_path, chunks=chunk_targets):
     chunk_file(pkl, chunks)
   node = lenv.Command(
-    chunk_targets,
-    tinygrad_files + compile_modeld_script + driving_onnx_deps + [Value(chunk_targets), chunker_file],
+    chunk_targets + name_target,
+    tinygrad_files + compile_modeld_script + driving_onnx_deps + fallback_deps + [Value(chunk_targets), Value(cmd), chunker_file],
     [cmd, Action(do_chunk, "  [CHUNK] $TARGET")],
   )
   if usbgpu:
